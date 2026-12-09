@@ -1,0 +1,6 @@
+{
+	# 80 由现有应用占用，HTTPS 站点使用 443。
+	auto_https disable_redirects
+}
+
+import /etc/caddy/sites/*.caddy

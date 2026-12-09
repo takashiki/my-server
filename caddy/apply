@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Run on the server. Read one Caddyfile or one site from standard input.
+set -euo pipefail
+umask 077
+cd /etc/caddy
+exec 9>/run/lock/caddy-sites.lock
+flock -w 30 9
+name=${1:?expected global or site name}
+[[ $name =~ ^[a-z][a-z0-9-]*$ ]] || exit 2
+target=sites/$name.caddy
+if [[ $name == global ]]; then target=Caddyfile; fi
+mkdir -p sites
+scratch=$(mktemp -d /etc/caddy/.deploy.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+cat > "$scratch/input"
+test -s "$scratch/input"
+if [[ -f caddy.env ]]; then
+    set -a
+    source /etc/caddy/caddy.env
+    set +a
+fi
+if [[ $name == global ]]; then
+    grep -Fxq 'import /etc/caddy/sites/*.caddy' "$scratch/input"
+elif [[ ! -f Caddyfile ]] || ! grep -Fxq 'import /etc/caddy/sites/*.caddy' Caddyfile; then
+    echo 'Install the shared Caddyfile first.' >&2
+    exit 1
+fi
+check() {
+    systemctl is-active --quiet caddy || return 1
+    if [[ -e sites/codebuddy.caddy ]]; then
+        local status
+        status=$(curl -ks --noproxy '*' --max-time 6 --resolve "$CB_SITE:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$CB_SITE/") || return 1
+        [[ $status == 401 || $status == 403 ]] || return 1
+        curl -fsS --max-time 6 -o /dev/null http://127.0.0.1:56030/ || return 1
+    fi
+    if [[ -e sites/network.caddy ]]; then
+        [[ $(curl -fsS --max-time 6 http://127.0.0.1:18741/readyz) == ready ]] || return 1
+        if [[ $tls_ready == yes ]]; then
+            curl -fsS --max-time 6 --resolve network.qxmugen.com:443:127.0.0.1 https://network.qxmugen.com/readyz -o /dev/null || return 1
+        fi
+    fi
+}
+tls_ready=no
+if curl -fsS --max-time 5 --resolve network.qxmugen.com:443:127.0.0.1 https://network.qxmugen.com/readyz -o /dev/null 2>/dev/null; then
+    tls_ready=yes
+fi
+mkdir -p /var/backups/caddy-sites
+backup=$(mktemp -d "/var/backups/caddy-sites/$(date +%Y%m%d-%H%M%S)-$name.XXXXXX")
+echo "Backup: $backup"
+if [[ -f $target ]]; then cp -p "$target" "$backup/previous"; fi
+reload_started=no
+rollback() {
+    trap - ERR INT TERM
+    if [[ -f $backup/previous ]]; then
+        cp -p "$backup/previous" "$scratch/previous"
+        mv -f "$scratch/previous" "$target"
+    else
+        rm -f -- "$target"
+    fi
+    if [[ $reload_started == yes ]]; then
+        systemctl reload caddy || { echo 'Rollback reload failed' >&2; exit 2; }
+        check || { echo 'Restored files, check upstream health' >&2; exit 2; }
+    fi
+    echo 'Previous configuration restored' >&2
+    exit 1
+}
+chmod 644 "$scratch/input"
+trap rollback ERR INT TERM
+mv -f "$scratch/input" "$target"
+caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >"$backup/validation.log" 2>&1
+reload_started=yes
+systemctl reload caddy || rollback
+check || rollback
+trap - ERR INT TERM
+echo "Applied $target (Network TLS baseline: $tls_ready)"
