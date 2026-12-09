@@ -43,15 +43,12 @@ check() {
     fi
     if [[ -e sites/network.caddy ]]; then
         [[ $(curl -fsS --max-time 6 http://127.0.0.1:18741/readyz) == ready ]] || return 1
-        if [[ $tls_ready == yes ]]; then
-            curl -fsS --max-time 6 --resolve network.qxmugen.com:443:127.0.0.1 https://network.qxmugen.com/readyz -o /dev/null || return 1
-        fi
+        local network=network.qxmugen.com
+        curl --noproxy '*' --cacert /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt \
+            --resolve "$network:443:127.0.0.1" --retry 3 --retry-delay 1 --retry-all-errors \
+            --max-time 5 -fsS -o /dev/null "https://$network/readyz" || return 1
     fi
 }
-tls_ready=no
-if curl -fsS --max-time 5 --resolve network.qxmugen.com:443:127.0.0.1 https://network.qxmugen.com/readyz -o /dev/null 2>/dev/null; then
-    tls_ready=yes
-fi
 mkdir -p /var/backups/caddy-sites
 backup=$(mktemp -d "/var/backups/caddy-sites/$(date +%Y%m%d-%H%M%S)-$name.XXXXXX")
 echo "Backup: $backup"
@@ -80,4 +77,4 @@ reload_started=yes
 systemctl reload caddy || rollback
 check || rollback
 trap - ERR INT TERM
-echo "Applied $target (Network TLS baseline: $tls_ready)"
+echo "Applied $target"
