@@ -33,6 +33,14 @@ check() {
         [[ $status == 401 || $status == 403 ]] || return 1
         curl -fsS --max-time 6 -o /dev/null http://127.0.0.1:56030/ || return 1
     fi
+    if [[ -e sites/dowding-box.caddy ]]; then
+        local box=dowding-box.qxmugen.com
+        local ca=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+        curl --noproxy '*' --cacert "$ca" --resolve "$box:443:127.0.0.1" \
+            --retry 3 --retry-delay 1 --retry-all-errors --max-time 5 -fsS \
+            -D "$scratch/box-headers" -o /dev/null "https://$box/healthz" || return 1
+        grep -Eiq '^x-dowding-origin: caddy-443[[:space:]]*$' "$scratch/box-headers" || return 1
+    fi
     if [[ -e sites/network.caddy ]]; then
         [[ $(curl -fsS --max-time 6 http://127.0.0.1:18741/readyz) == ready ]] || return 1
         if [[ $tls_ready == yes ]]; then
